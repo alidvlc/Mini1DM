@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -34,10 +35,14 @@ import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var webView: WebView
+    private lateinit var webContainer: FrameLayout
     private lateinit var urlInput: EditText
     private lateinit var progressBar: ProgressBar
     private lateinit var badgeText: TextView
+    private lateinit var tabBox: TextView
+
+    private val tabs = ArrayList<WebView>()
+    private var currentTabIndex = 0
 
     private val capturedLinks = LinkedHashSet<String>()
     private var snifferEnabled = true
@@ -65,8 +70,8 @@ class MainActivity : AppCompatActivity() {
             elevation = dp(2).toFloat()
         }
 
-        // [1] Sekme Kutusu
-        val tabBox = TextView(this).apply {
+        // [1] Sekme Sayısı Kutusu
+        tabBox = TextView(this).apply {
             text = "1"
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
@@ -80,9 +85,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
                 marginEnd = dp(8)
             }
-            setOnClickListener {
-                loadHomePage()
-            }
+            setOnClickListener { showTabsDialog() }
         }
 
         // Yuvarlak Arama / URL Çubuğu
@@ -123,10 +126,11 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(2), dp(6), dp(2))
             setOnClickListener {
-                if (webView.url.isNullOrEmpty() || webView.url?.startsWith("data:") == true) {
-                    loadHomePage()
+                val wv = currentWebView()
+                if (wv.url.isNullOrEmpty() || wv.url?.startsWith("data:") == true) {
+                    loadHomePage(wv)
                 } else {
-                    webView.reload()
+                    wv.reload()
                 }
             }
         }
@@ -197,12 +201,31 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2))
         }
 
-        // WebView
-        webView = WebView(this).apply {
+        // Çoklu sekme konteyneri
+        webContainer = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
+            )
+        }
+
+        root.addView(topBar)
+        root.addView(progressBar)
+        root.addView(webContainer)
+        setContentView(root)
+
+        // İlk sekmeyi aç
+        createNewTab(initialUrl = null, switchToTab = true)
+    }
+
+    private fun currentWebView(): WebView = tabs[currentTabIndex]
+
+    private fun createNewTab(initialUrl: String?, switchToTab: Boolean): WebView {
+        val wv = WebView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -211,16 +234,20 @@ class MainActivity : AppCompatActivity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                     super.onPageStarted(view, url, favicon)
-                    if (url != null && !url.startsWith("data:")) {
+                    if (view == currentWebView() && url != null && !url.startsWith("data:")) {
                         urlInput.setText(url)
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    progressBar.progress = 0
+                    if (view == currentWebView()) {
+                        progressBar.progress = 0
+                        if (url != null && !url.startsWith("data:")) {
+                            urlInput.setText(url)
+                        }
+                    }
                     if (url != null && !url.startsWith("data:")) {
-                        urlInput.setText(url)
                         injectVideoDomScanner(view)
                     }
                 }
@@ -239,11 +266,29 @@ class MainActivity : AppCompatActivity() {
 
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    progressBar.progress = if (newProgress == 100) 0 else newProgress
+                    if (view == currentWebView()) {
+                        progressBar.progress = if (newProgress == 100) 0 else newProgress
+                    }
                 }
             }
 
-            // İndirme tetiklendiğinde de linki yakalayıcıya ekle (indirmeyi zorlamaz)
+            // Uzun basınca arka planda / yeni sekmede açma menüsü
+            setOnLongClickListener {
+                val result = hitTestResult
+                val extra = result.extra
+                if (!extra.isNullOrEmpty() && (
+                        result.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                        result.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+                    )
+                ) {
+                    showLinkLongPressMenu(extra)
+                    true
+                } else {
+                    false
+                }
+            }
+
+            // İndirme tetiklendiğinde linki yakalayıcıya ekle
             setDownloadListener { url, _, _, _, _ ->
                 if (snifferEnabled && url.isNotEmpty()) {
                     addCapturedLink(url)
@@ -254,16 +299,154 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        root.addView(topBar)
-        root.addView(progressBar)
-        root.addView(webView)
-        setContentView(root)
+        tabs.add(wv)
+        webContainer.addView(wv)
+        updateTabCounter()
 
-        loadHomePage()
+        if (initialUrl.isNullOrEmpty()) {
+            loadHomePage(wv)
+        } else {
+            wv.loadUrl(initialUrl)
+        }
+
+        if (switchToTab) {
+            switchTab(tabs.size - 1)
+        } else {
+            wv.visibility = View.GONE
+            Toast.makeText(this, "Arka planda yeni sekmede açıldı", Toast.LENGTH_SHORT).show()
+        }
+
+        return wv
     }
 
-    private fun loadHomePage() {
-        urlInput.setText("")
+    private fun switchTab(index: Int) {
+        if (index !in tabs.indices) return
+        currentTabIndex = index
+        tabs.forEachIndexed { i, wv ->
+            wv.visibility = if (i == index) View.VISIBLE else View.GONE
+        }
+        val url = tabs[index].url
+        urlInput.setText(if (url.isNullOrEmpty() || url.startsWith("data:")) "" else url)
+        progressBar.progress = 0
+        updateTabCounter()
+    }
+
+    private fun closeTab(index: Int) {
+        if (tabs.size <= 1) {
+            loadHomePage(tabs[0])
+            return
+        }
+        val removed = tabs.removeAt(index)
+        webContainer.removeView(removed)
+        removed.destroy()
+        if (currentTabIndex >= tabs.size) {
+            currentTabIndex = tabs.size - 1
+        }
+        switchTab(currentTabIndex)
+    }
+
+    private fun updateTabCounter() {
+        tabBox.text = tabs.size.toString()
+    }
+
+    private fun showLinkLongPressMenu(url: String) {
+        val options = arrayOf(
+            "Arka planda yeni sekmede aç",
+            "Yeni sekmede aç",
+            "Bağlantıyı kopyala"
+        )
+        AlertDialog.Builder(this)
+            .setTitle(url)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> createNewTab(initialUrl = url, switchToTab = false)
+                    1 -> createNewTab(initialUrl = url, switchToTab = true)
+                    2 -> copyToClipboard(url)
+                }
+            }
+            .show()
+    }
+
+    private fun showTabsDialog() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+
+        val scroll = ScrollView(this)
+        val listLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        tabs.forEachIndexed { index, wv ->
+            val isCurrent = index == currentTabIndex
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(8), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor(if (isCurrent) "#EDE7F6" else "#F5F5F5"))
+                    cornerRadius = dp(8).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) }
+            }
+
+            val titleTv = TextView(this).apply {
+                val rawTitle = wv.title?.takeIf { it.isNotBlank() } ?: "Yeni Sekme"
+                text = if (isCurrent) "● $rawTitle" else rawTitle
+                textSize = 14f
+                setTypeface(null, if (isCurrent) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(Color.parseColor("#202124"))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val closeBtn = TextView(this).apply {
+                text = "✕"
+                textSize = 16f
+                setTextColor(Color.parseColor("#666666"))
+                setPadding(dp(10), dp(4), dp(6), dp(4))
+            }
+
+            row.addView(titleTv)
+            row.addView(closeBtn)
+            listLayout.addView(row)
+        }
+
+        scroll.addView(listLayout)
+        container.addView(scroll)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Sekmeler (${tabs.size})")
+            .setView(container)
+            .setPositiveButton("+ Yeni Sekme") { _, _ ->
+                createNewTab(initialUrl = null, switchToTab = true)
+            }
+            .setNegativeButton("Kapat", null)
+            .create()
+
+        for (i in 0 until listLayout.childCount) {
+            val row = listLayout.getChildAt(i) as LinearLayout
+            row.getChildAt(0).setOnClickListener {
+                switchTab(i)
+                dialog.dismiss()
+            }
+            row.getChildAt(1).setOnClickListener {
+                closeTab(i)
+                dialog.dismiss()
+                showTabsDialog()
+            }
+        }
+
+        dialog.show()
+    }
+
+    private fun loadHomePage(targetWebView: WebView) {
+        if (targetWebView == currentWebView()) urlInput.setText("")
         val homeHtml = """
             <!DOCTYPE html>
             <html lang="tr">
@@ -287,11 +470,11 @@ class MainActivity : AppCompatActivity() {
                 <input type="text" name="q" placeholder="Keywords" />
                 <button type="submit">→</button>
               </form>
-              <div class="hint">Mini 1DM • Video linkleri gezinirken otomatik yakalanır</div>
+              <div class="hint">Mini 1DM • Linke uzun bas: Arka planda sekme aç</div>
             </body>
             </html>
         """.trimIndent()
-        webView.loadDataWithBaseURL("https://www.google.com", homeHtml, "text/html", "UTF-8", null)
+        targetWebView.loadDataWithBaseURL("https://www.google.com", homeHtml, "text/html", "UTF-8", null)
     }
 
     private fun loadInputUrlOrSearch() {
@@ -302,7 +485,7 @@ class MainActivity : AppCompatActivity() {
             raw.contains(".") && !raw.contains(" ") -> "https://$raw"
             else -> "https://www.google.com/search?q=${Uri.encode(raw)}"
         }
-        webView.loadUrl(target)
+        currentWebView().loadUrl(target)
     }
 
     private fun isMediaUrl(url: String): Boolean {
@@ -362,21 +545,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMainMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 1, 0, "← Geri")
-        popup.menu.add(0, 2, 1, "→ İleri")
-        popup.menu.add(0, 3, 2, "Ana Sayfa")
-        popup.menu.add(0, 4, 3, "Yenile")
+        popup.menu.add(0, 1, 0, "+ Yeni Sekme")
+        popup.menu.add(0, 2, 1, "← Geri")
+        popup.menu.add(0, 3, 2, "→ İleri")
+        popup.menu.add(0, 4, 3, "Ana Sayfa")
+        popup.menu.add(0, 5, 4, "Yenile")
         val sniffLabel = if (snifferEnabled) "✓ Ses/Video Yakala (Açık)" else "Ses/Video Yakala (Kapalı)"
-        popup.menu.add(0, 5, 4, sniffLabel)
-        popup.menu.add(0, 6, 5, "Yakalayıcı (${capturedLinks.size})")
+        popup.menu.add(0, 6, 5, sniffLabel)
+        popup.menu.add(0, 7, 6, "Yakalayıcı (${capturedLinks.size})")
 
         popup.setOnMenuItemClickListener { item ->
+            val wv = currentWebView()
             when (item.itemId) {
-                1 -> if (webView.canGoBack()) webView.goBack()
-                2 -> if (webView.canGoForward()) webView.goForward()
-                3 -> loadHomePage()
-                4 -> webView.reload()
-                5 -> {
+                1 -> createNewTab(initialUrl = null, switchToTab = true)
+                2 -> if (wv.canGoBack()) wv.goBack()
+                3 -> if (wv.canGoForward()) wv.goForward()
+                4 -> loadHomePage(wv)
+                5 -> wv.reload()
+                6 -> {
                     snifferEnabled = !snifferEnabled
                     Toast.makeText(
                         this,
@@ -384,7 +570,7 @@ class MainActivity : AppCompatActivity() {
                         Toast.LENGTH_SHORT
                     ).show()
                 }
-                6 -> showCapturedLinksDialog()
+                7 -> showCapturedLinksDialog()
             }
             true
         }
@@ -394,7 +580,7 @@ class MainActivity : AppCompatActivity() {
     private fun showCapturedLinksDialog() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(8))
+            setPadding(dp(14), dp(10), dp(14), dp(6))
         }
 
         if (capturedLinks.isEmpty()) {
@@ -424,9 +610,12 @@ class MainActivity : AppCompatActivity() {
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { bottomMargin = dp(8) }
-                    setOnClickListener {
-                        copyToClipboard(url)
-                    }
+                }
+
+                // Üst satır: Dosya adı + Kopyala / Oynat / Paylaş butonları
+                val headerRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                 }
 
                 val nameTv = TextView(this).apply {
@@ -436,7 +625,14 @@ class MainActivity : AppCompatActivity() {
                     setTextColor(Color.parseColor("#202124"))
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
+
+                val btnCopy = createActionButton("📋 Kopyala") { copyToClipboard(url) }
+                val btnPlay = createActionButton("▶ Oynat") { playLink(url) }
+                val btnShare = createActionButton("↗ Paylaş") { shareLink(url) }
+
+                headerRow.addView(nameTv)
 
                 val urlTv = TextView(this).apply {
                     text = url
@@ -444,19 +640,20 @@ class MainActivity : AppCompatActivity() {
                     setTextColor(Color.parseColor("#666666"))
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.MIDDLE
-                    setPadding(0, dp(2), 0, dp(4))
+                    setPadding(0, dp(4), 0, dp(8))
                 }
 
-                val actionTv = TextView(this).apply {
-                    text = "Kopyalamak için dokun"
-                    textSize = 11f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.parseColor("#673AB7"))
+                val actionsRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
                 }
+                actionsRow.addView(btnCopy)
+                actionsRow.addView(btnPlay)
+                actionsRow.addView(btnShare)
 
-                card.addView(nameTv)
+                card.addView(headerRow)
                 card.addView(urlTv)
-                card.addView(actionTv)
+                card.addView(actionsRow)
                 listLayout.addView(card)
             }
             scroll.addView(listLayout)
@@ -472,6 +669,43 @@ class MainActivity : AppCompatActivity() {
             }
             .setPositiveButton("KAPAT", null)
             .show()
+    }
+
+    private fun createActionButton(label: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#4A148C"))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EDE7F6"))
+                cornerRadius = dp(6).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(6) }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun playLink(url: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Oynatıcı bulunamadı, link kopyalandı.", Toast.LENGTH_SHORT).show()
+            copyToClipboard(url)
+        }
+    }
+
+    private fun shareLink(url: String) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, url)
+        }
+        startActivity(Intent.createChooser(intent, "Linki paylaş"))
     }
 
     private fun guessShortName(url: String): String {
@@ -491,8 +725,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onBackPressed() {
-        if (webView.canGoBack()) {
-            webView.goBack()
+        val wv = currentWebView()
+        if (wv.canGoBack()) {
+            wv.goBack()
+        } else if (tabs.size > 1) {
+            closeTab(currentTabIndex)
         } else {
             super.onBackPressed()
         }
