@@ -32,6 +32,13 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
@@ -44,13 +51,51 @@ class MainActivity : AppCompatActivity() {
     private val tabs = ArrayList<WebView>()
     private var currentTabIndex = 0
 
-    private val capturedLinks = LinkedHashSet<String>()
+    // Link -> Boyut (ör. "12.4 MB", "Boyut hesaplanıyor...", "Akış")
+    private val capturedLinks = LinkedHashMap<String, String>()
+    private val sizeExecutor = Executors.newFixedThreadPool(3)
+
     private var snifferEnabled = true
+    private var adBlockEnabled = true
+    private var blockedAdsCount = 0
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val prefsName = "mini1dm_prefs"
+    private val bookmarksKey = "bookmarks_json"
 
     private val mediaExtensions = listOf(
         ".mp4", ".m3u8", ".mpd", ".webm", ".mkv", ".mov", ".avi", ".flv", ".ts",
         ".mp3", ".m4a", ".aac", ".ogg", ".wav"
+    )
+
+    private val adDomains = listOf(
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "adservice.google.com",
+        "pagead2.googlesyndication.com",
+        "ads.yahoo.com",
+        "adnxs.com",
+        "advertising.com",
+        "adsystem.com",
+        "adform.net",
+        "taboola.com",
+        "outbrain.com",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "exoclick.com",
+        "juicyads.com",
+        "trafficjunky.net",
+        "trafficfactory.biz",
+        "clickadu.com",
+        "hilltopads.com",
+        "onclkds.com",
+        "realsrv.com",
+        "mgid.com",
+        "yandex.ru/ads",
+        "an.yandex.ru",
+        "mc.yandex.ru"
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,7 +110,7 @@ class MainActivity : AppCompatActivity() {
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(8), dp(8), dp(6), dp(8))
             setBackgroundColor(Color.parseColor("#FFFFFF"))
             elevation = dp(2).toFloat()
         }
@@ -83,7 +128,7 @@ class MainActivity : AppCompatActivity() {
                 cornerRadius = dp(4).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
-                marginEnd = dp(8)
+                marginEnd = dp(6)
             }
             setOnClickListener { showTabsDialog() }
         }
@@ -96,7 +141,7 @@ class MainActivity : AppCompatActivity() {
                 setColor(Color.parseColor("#F1F3F4"))
                 cornerRadius = dp(22).toFloat()
             }
-            setPadding(dp(14), dp(2), dp(8), dp(2))
+            setPadding(dp(12), dp(2), dp(6), dp(2))
             layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
         }
 
@@ -121,10 +166,10 @@ class MainActivity : AppCompatActivity() {
 
         val btnRefresh = TextView(this).apply {
             text = "↻"
-            textSize = 20f
+            textSize = 19f
             setTextColor(Color.parseColor("#444444"))
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(2), dp(6), dp(2))
+            setPadding(dp(6), dp(2), dp(6), dp(2))
             setOnClickListener {
                 val wv = currentWebView()
                 if (wv.url.isNullOrEmpty() || wv.url?.startsWith("data:") == true) {
@@ -138,17 +183,31 @@ class MainActivity : AppCompatActivity() {
         searchContainer.addView(urlInput)
         searchContainer.addView(btnRefresh)
 
+        // Doğrudan Üst Çubukta Yer İmi Ekle / Listele Yıldızı (★)
+        val btnBookmark = TextView(this).apply {
+            text = "★"
+            textSize = 20f
+            setTextColor(Color.parseColor("#F59E0B"))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(40)).apply {
+                marginStart = dp(2)
+            }
+            setOnClickListener { addCurrentPageToBookmarks() }
+            setOnLongClickListener {
+                showBookmarksDialog()
+                true
+            }
+        }
+
         // Yakalanan Linkler İkonu + Kırmızı Sayı Rozeti
         val snifferBtnContainer = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
-                marginStart = dp(4)
-            }
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(40))
             setOnClickListener { showCapturedLinksDialog() }
         }
 
         val snifferIcon = TextView(this).apply {
             text = "⬇"
-            textSize = 19f
+            textSize = 18f
             setTextColor(Color.parseColor("#333333"))
             gravity = Gravity.CENTER
             layoutParams = FrameLayout.LayoutParams(
@@ -171,7 +230,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = FrameLayout.LayoutParams(dp(18), dp(18)).apply {
                 gravity = Gravity.TOP or Gravity.END
                 topMargin = dp(2)
-                marginEnd = dp(2)
+                marginEnd = dp(1)
             }
         }
 
@@ -185,12 +244,13 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#333333"))
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(40))
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(40))
             setOnClickListener { showMainMenu(it) }
         }
 
         topBar.addView(tabBox)
         topBar.addView(searchContainer)
+        topBar.addView(btnBookmark)
         topBar.addView(snifferBtnContainer)
         topBar.addView(btnMenu)
 
@@ -215,7 +275,6 @@ class MainActivity : AppCompatActivity() {
         root.addView(webContainer)
         setContentView(root)
 
-        // İlk sekmeyi aç
         createNewTab(initialUrl = null, switchToTab = true)
     }
 
@@ -230,6 +289,8 @@ class MainActivity : AppCompatActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.setSupportMultipleWindows(false)
 
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -256,10 +317,17 @@ class MainActivity : AppCompatActivity() {
                     view: WebView?,
                     request: WebResourceRequest?
                 ): WebResourceResponse? {
-                    val reqUrl = request?.url?.toString()
-                    if (snifferEnabled && reqUrl != null && isMediaUrl(reqUrl)) {
+                    val reqUrl = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
+
+                    if (adBlockEnabled && isAdUrl(reqUrl)) {
+                        blockedAdsCount++
+                        return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+
+                    if (snifferEnabled && isMediaUrl(reqUrl)) {
                         addCapturedLink(reqUrl)
                     }
+
                     return super.shouldInterceptRequest(view, request)
                 }
             }
@@ -272,7 +340,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-                        // Uzun basınca resim yerine gerçek <a> linkini yakalayıp menüyü aç
+            // Uzun basınca resim yerine gerçek <a> linkini yakalayıp menüyü aç
             setOnLongClickListener {
                 val msg = mainHandler.obtainMessage()
                 requestFocusNodeHref(msg)
@@ -293,11 +361,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-
-            // İndirme tetiklendiğinde linki yakalayıcıya ekle
-            setDownloadListener { url, _, _, _, _ ->
+            setDownloadListener { url, _, _, _, contentLength ->
                 if (snifferEnabled && url.isNotEmpty()) {
-                    addCapturedLink(url)
+                    val initialSize = if (contentLength > 0) formatBytes(contentLength) else null
+                    addCapturedLink(url, initialSize)
                     mainHandler.post {
                         Toast.makeText(this@MainActivity, "Link yakalandı! Sağ üstteki oka dokun.", Toast.LENGTH_SHORT).show()
                     }
@@ -323,6 +390,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         return wv
+    }
+
+    private fun isAdUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        val host = Uri.parse(lower).host ?: lower
+        return adDomains.any { host.contains(it) || lower.contains(it) }
     }
 
     private fun switchTab(index: Int) {
@@ -451,6 +524,156 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    // ---- YER İMLERİ (Kalıcı SharedPreferences) ----
+    private fun getBookmarks(): MutableList<Pair<String, String>> {
+        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val raw = prefs.getString(bookmarksKey, "[]") ?: "[]"
+        val list = mutableListOf<Pair<String, String>>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                list.add(obj.getString("title") to obj.getString("url"))
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
+    private fun saveBookmarks(list: List<Pair<String, String>>) {
+        val arr = JSONArray()
+        list.forEach { (title, url) ->
+            arr.put(JSONObject().apply {
+                put("title", title)
+                put("url", url)
+            })
+        }
+        getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            .edit()
+            .putString(bookmarksKey, arr.toString())
+            .apply()
+    }
+
+    private fun addCurrentPageToBookmarks() {
+        val wv = currentWebView()
+        val url = wv.url
+        if (url.isNullOrEmpty() || url.startsWith("data:")) {
+            Toast.makeText(this, "Ana sayfa yer imine eklenemez. Önce bir site aç.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val title = wv.title?.takeIf { it.isNotBlank() } ?: url
+        val list = getBookmarks()
+        if (list.any { it.second == url }) {
+            Toast.makeText(this, "Bu sayfa zaten yer imlerinde", Toast.LENGTH_SHORT).show()
+            return
+        }
+        list.add(0, title to url)
+        saveBookmarks(list)
+        Toast.makeText(this, "Yer imine eklendi: $title", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showBookmarksDialog() {
+        val list = getBookmarks()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+
+        if (list.isEmpty()) {
+            val emptyTv = TextView(this).apply {
+                text = "Henüz kayıtlı yer imi yok.\nÜst çubuktaki ★ yıldız simgesine dokunarak ekleyebilirsin."
+                textSize = 14f
+                setTextColor(Color.parseColor("#555555"))
+                setPadding(dp(4), dp(12), dp(4), dp(12))
+            }
+            container.addView(emptyTv)
+            AlertDialog.Builder(this)
+                .setTitle("Yer İmleri (0)")
+                .setView(container)
+                .setPositiveButton("Kapat", null)
+                .show()
+            return
+        }
+
+        val scroll = ScrollView(this)
+        val listLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Yer İmleri (${list.size})")
+            .setView(container)
+            .setPositiveButton("Kapat", null)
+            .create()
+
+        list.forEachIndexed { index, (title, url) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(10), dp(6), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#F7F7FA"))
+                    cornerRadius = dp(8).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) }
+            }
+
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    currentWebView().loadUrl(url)
+                    dialog.dismiss()
+                }
+            }
+
+            val titleTv = TextView(this).apply {
+                text = "★ $title"
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#202124"))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+
+            val urlTv = TextView(this).apply {
+                text = url
+                textSize = 11f
+                setTextColor(Color.parseColor("#666666"))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+
+            val delBtn = TextView(this).apply {
+                text = "✕"
+                textSize = 16f
+                setTextColor(Color.parseColor("#B71C1C"))
+                setPadding(dp(10), dp(4), dp(6), dp(4))
+                setOnClickListener {
+                    val updated = getBookmarks().toMutableList()
+                    if (index in updated.indices) {
+                        updated.removeAt(index)
+                        saveBookmarks(updated)
+                    }
+                    dialog.dismiss()
+                    showBookmarksDialog()
+                }
+            }
+
+            textCol.addView(titleTv)
+            textCol.addView(urlTv)
+            row.addView(textCol)
+            row.addView(delBtn)
+            listLayout.addView(row)
+        }
+
+        scroll.addView(listLayout)
+        container.addView(scroll)
+        dialog.show()
+    }
+
     private fun loadHomePage(targetWebView: WebView) {
         if (targetWebView == currentWebView()) urlInput.setText("")
         val homeHtml = """
@@ -476,7 +699,7 @@ class MainActivity : AppCompatActivity() {
                 <input type="text" name="q" placeholder="Keywords" />
                 <button type="submit">→</button>
               </form>
-              <div class="hint">Mini 1DM • Linke uzun bas: Arka planda sekme aç</div>
+              <div class="hint">Mini 1DM • ★ ile yer imi ekle • Basılı tut: yer imleri</div>
             </body>
             </html>
         """.trimIndent()
@@ -531,11 +754,62 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun addCapturedLink(url: String) {
+    private fun addCapturedLink(url: String, knownSize: String? = null) {
         mainHandler.post {
-            if (capturedLinks.add(url)) {
+            if (!capturedLinks.containsKey(url)) {
+                capturedLinks[url] = knownSize ?: when {
+                    url.lowercase().contains(".m3u8") -> "Akış (HLS)"
+                    url.lowercase().contains(".mpd") -> "Akış (DASH)"
+                    else -> "Ölçülüyor..."
+                }
                 updateBadge()
+                if (knownSize == null && !url.lowercase().contains(".m3u8") && !url.lowercase().contains(".mpd")) {
+                    fetchRemoteFileSize(url)
+                }
+            } else if (knownSize != null) {
+                capturedLinks[url] = knownSize
             }
+        }
+    }
+
+    private fun fetchRemoteFileSize(urlStr: String) {
+        sizeExecutor.execute {
+            var sizeText = "Bilinmiyor"
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "HEAD"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                }
+                val length = conn.contentLengthLong
+                if (length > 0) {
+                    sizeText = formatBytes(length)
+                }
+            } catch (_: Exception) {
+                sizeText = "Bilinmiyor"
+            } finally {
+                conn?.disconnect()
+            }
+            mainHandler.post {
+                if (capturedLinks.containsKey(urlStr)) {
+                    capturedLinks[urlStr] = sizeText
+                }
+            }
+        }
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        val kb = 1024.0
+        val mb = kb * 1024.0
+        val gb = mb * 1024.0
+        return when {
+            bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
+            bytes >= mb -> String.format(Locale.US, "%.2f MB", bytes / mb)
+            bytes >= kb -> String.format(Locale.US, "%.1f KB", bytes / kb)
+            else -> "$bytes B"
         }
     }
 
@@ -551,24 +825,38 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMainMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 1, 0, "+ Yeni Sekme")
-        popup.menu.add(0, 2, 1, "← Geri")
-        popup.menu.add(0, 3, 2, "→ İleri")
-        popup.menu.add(0, 4, 3, "Ana Sayfa")
-        popup.menu.add(0, 5, 4, "Yenile")
+        popup.menu.add(0, 1, 0, "★ Yer İmine Ekle")
+        popup.menu.add(0, 2, 1, "Yer İmleri (${getBookmarks().size})")
+        popup.menu.add(0, 3, 2, "+ Yeni Sekme")
+        popup.menu.add(0, 4, 3, "← Geri")
+        popup.menu.add(0, 5, 4, "→ İleri")
+        popup.menu.add(0, 6, 5, "Ana Sayfa")
+        popup.menu.add(0, 7, 6, "Yenile")
+        val adLabel = if (adBlockEnabled) "✓ Reklamları Engelle ($blockedAdsCount)" else "Reklamları Engelle (Kapalı)"
+        popup.menu.add(0, 8, 7, adLabel)
         val sniffLabel = if (snifferEnabled) "✓ Ses/Video Yakala (Açık)" else "Ses/Video Yakala (Kapalı)"
-        popup.menu.add(0, 6, 5, sniffLabel)
-        popup.menu.add(0, 7, 6, "Yakalayıcı (${capturedLinks.size})")
+        popup.menu.add(0, 9, 8, sniffLabel)
+        popup.menu.add(0, 10, 9, "Yakalayıcı (${capturedLinks.size})")
 
         popup.setOnMenuItemClickListener { item ->
             val wv = currentWebView()
             when (item.itemId) {
-                1 -> createNewTab(initialUrl = null, switchToTab = true)
-                2 -> if (wv.canGoBack()) wv.goBack()
-                3 -> if (wv.canGoForward()) wv.goForward()
-                4 -> loadHomePage(wv)
-                5 -> wv.reload()
-                6 -> {
+                1 -> addCurrentPageToBookmarks()
+                2 -> showBookmarksDialog()
+                3 -> createNewTab(initialUrl = null, switchToTab = true)
+                4 -> if (wv.canGoBack()) wv.goBack()
+                5 -> if (wv.canGoForward()) wv.goForward()
+                6 -> loadHomePage(wv)
+                7 -> wv.reload()
+                8 -> {
+                    adBlockEnabled = !adBlockEnabled
+                    Toast.makeText(
+                        this,
+                        if (adBlockEnabled) "Reklam engelleyici açıldı" else "Reklam engelleyici kapatıldı",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                9 -> {
                     snifferEnabled = !snifferEnabled
                     Toast.makeText(
                         this,
@@ -576,7 +864,7 @@ class MainActivity : AppCompatActivity() {
                         Toast.LENGTH_SHORT
                     ).show()
                 }
-                7 -> showCapturedLinksDialog()
+                10 -> showCapturedLinksDialog()
             }
             true
         }
@@ -603,7 +891,7 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
             }
 
-            capturedLinks.reversed().forEach { url ->
+            capturedLinks.entries.toList().reversed().forEach { (url, sizeLabel) ->
                 val fileName = guessShortName(url)
                 val card = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
@@ -618,8 +906,8 @@ class MainActivity : AppCompatActivity() {
                     ).apply { bottomMargin = dp(8) }
                 }
 
-                // Üst satır: Dosya adı + Kopyala / Oynat / Paylaş butonları
-                val headerRow = LinearLayout(this).apply {
+                // Dosya adı + yanında Boyut etiketi
+                val titleRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
@@ -634,11 +922,24 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
 
-                val btnCopy = createActionButton("📋 Kopyala") { copyToClipboard(url) }
-                val btnPlay = createActionButton("▶ Oynat") { playLink(url) }
-                val btnShare = createActionButton("↗ Paylaş") { shareLink(url) }
+                val sizeTv = TextView(this).apply {
+                    text = sizeLabel
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#1565C0"))
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#E3F2FD"))
+                        cornerRadius = dp(6).toFloat()
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(8) }
+                }
 
-                headerRow.addView(nameTv)
+                titleRow.addView(nameTv)
+                titleRow.addView(sizeTv)
 
                 val urlTv = TextView(this).apply {
                     text = url
@@ -653,11 +954,11 @@ class MainActivity : AppCompatActivity() {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.END
                 }
-                actionsRow.addView(btnCopy)
-                actionsRow.addView(btnPlay)
-                actionsRow.addView(btnShare)
+                actionsRow.addView(createActionButton("📋 Kopyala") { copyToClipboard(url) })
+                actionsRow.addView(createActionButton("▶ Oynat") { playLink(url) })
+                actionsRow.addView(createActionButton("↗ Paylaş") { shareLink(url) })
 
-                card.addView(headerRow)
+                card.addView(titleRow)
                 card.addView(urlTv)
                 card.addView(actionsRow)
                 listLayout.addView(card)
