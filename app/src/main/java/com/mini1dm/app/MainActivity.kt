@@ -272,21 +272,27 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // Uzun basınca arka planda / yeni sekmede açma menüsü
+                        // Uzun basınca resim yerine gerçek <a> linkini yakalayıp menüyü aç
             setOnLongClickListener {
-                val result = hitTestResult
-                val extra = result.extra
-                if (!extra.isNullOrEmpty() && (
-                        result.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
-                        result.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
-                    )
-                ) {
-                    showLinkLongPressMenu(extra)
+                val msg = mainHandler.obtainMessage()
+                requestFocusNodeHref(msg)
+                val anchorUrl = msg.data.getString("url")
+                val imageUrl = msg.data.getString("src") ?: hitTestResult.extra
+
+                val targetUrl = when {
+                    !anchorUrl.isNullOrEmpty() -> anchorUrl
+                    !imageUrl.isNullOrEmpty() -> imageUrl
+                    else -> null
+                }
+
+                if (!targetUrl.isNullOrEmpty()) {
+                    showLinkLongPressMenu(targetUrl)
                     true
                 } else {
                     false
                 }
             }
+
 
             // İndirme tetiklendiğinde linki yakalayıcıya ekle
             setDownloadListener { url, _, _, _, _ ->
